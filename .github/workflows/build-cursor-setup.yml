@@ -1,0 +1,49 @@
+name: Build yt-cursor-skin Windows setup EXE
+
+on:
+  workflow_dispatch:
+
+jobs:
+  compile:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout yt-cursor-skin source
+        uses: actions/checkout@v4
+        with:
+          repository: yuntu2026/yt-cursor-skin
+          ref: main
+          path: skill
+
+      - name: Compile 一键安装 / 一键还原 / setup-test
+        shell: pwsh
+        run: |
+          $csc = @(
+            "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe",
+            "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $csc) { throw "未找到 .NET Framework 4.x 编译器 csc.exe" }
+
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $src = Join-Path (Get-Location) "skill\assets\CursorSetup.cs"
+          $common = @('/nologo', '/optimize+', '/reference:System.Windows.Forms.dll')
+
+          $targets = @(
+            @{ Name = '一键安装'; Target = '/target:winexe'; Define = @() },
+            @{ Name = '一键还原'; Target = '/target:winexe'; Define = @('/define:RESTORE') },
+            @{ Name = 'setup-test'; Target = '/target:exe';   Define = @('/define:TEST') }
+          )
+
+          foreach ($item in $targets) {
+            $output = Join-Path (Get-Location) "out\$($item.Name).exe"
+            & $csc @common $item.Target @($item.Define) "/out:$output" $src
+            if ($LASTEXITCODE -ne 0) { throw "编译 $($item.Name) 失败，退出码 $LASTEXITCODE" }
+          }
+
+          Get-ChildItem out -Filter *.exe | Select-Object Name, Length
+
+      - name: Upload EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: yt-cursor-skin-exe
+          path: out/*.exe
+          if-no-files-found: error
