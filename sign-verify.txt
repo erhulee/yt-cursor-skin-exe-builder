@@ -1,0 +1,5 @@
+sign_mode=self-signed
+signed_at=2026-12-23T12:49:24.6970102+00:00
+setup-test.exe | UnknownError | CN=yt-cursor-skin Local Signing | 49BF3FE61B307C1CEFB04810C555FAE2B977717B
+一键安装.exe | UnknownError | CN=yt-cursor-skin Local Signing | 49BF3FE61B307C1CEFB04810C555FAE2B977717B
+一键还原.exe | UnknownError | CN=yt-cursor-skin Local Signing | 49BF3FE61B307C1CEFB04810C555FAE2B977717B
