@@ -1,7 +1,16 @@
+# 用法：在任意 GitHub 仓库新建 .github/workflows/build-cursor-setup.yml，
+# 粘贴本文件并推送，然后在 Actions → "Build yt-cursor-skin Windows setup EXE" → Run workflow。
+# 运行结束后在 exe-build 分支的 exe/ 目录或 Artifacts 获取：
+#   一键安装.exe / 一键还原.exe / setup-test.exe
+# 与 yt-cursor-skin 原版 pack.cjs 使用完全相同的 csc.exe 参数编译，未签名。
+
 name: Build yt-cursor-skin Windows setup EXE
 
 on:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   compile:
@@ -47,3 +56,15 @@ jobs:
           name: yt-cursor-skin-exe
           path: out/*.exe
           if-no-files-found: error
+
+      - name: Commit EXEs to exe-build branch
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B exe-build
+          New-Item -ItemType Directory -Force -Path exe | Out-Null
+          Copy-Item out\*.exe exe\
+          git add -f exe
+          git commit -m "Build Windows setup EXEs"
+          git push -f origin exe-build
