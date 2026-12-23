@@ -1,12 +1,25 @@
-# 用法：在任意 GitHub 仓库新建 .github/workflows/build-cursor-setup.yml，
-# 粘贴本文件并推送，然后在 Actions → "Build yt-cursor-skin Windows setup EXE" → Run workflow。
-# 运行结束后在 exe-build 分支的 exe/ 目录或 Artifacts 获取：
+# 用法：本地修改本文件后 git commit && git push 即自动触发（也可在 Actions 手动 Run workflow）。
+# 运行结束后在 exe-build 分支或 Artifacts 获取已签名的：
 #   一键安装.exe / 一键还原.exe / setup-test.exe
-# 与 yt-cursor-skin 原版 pack.cjs 使用完全相同的 csc.exe 参数编译，未签名。
+# 与 yt-cursor-skin 原版 pack.cjs 使用完全相同的 csc.exe 参数编译。
+#
+# 代码签名（Authenticode，SHA256 + RFC3161 时间戳）：
+#   1) 正式证书：在仓库 Settings → Secrets and variables → Actions 添加
+#        CODE_SIGN_PFX             = PFX 文件的 Base64 文本（certutil -encode 或 Base64 编码）
+#        CODE_SIGN_PFX_PASSWORD    = PFX 密码
+#      保存后重新 Run workflow 即为正式签名，Windows 显示已验证发布者。
+#   2) 未配置上述 Secrets 时自动使用自签名证书，并附带根证书与本机信任脚本，
+#      仅供本人/内部测试，不能消除面向公众的 SmartScreen 警告。
+#   3) 也可用 Azure Trusted Signing（OIDC，无需长期密钥）替换签名步骤：
+#      azure/login@v2 + azure/trusted-signing-action@v0.5.1 对 out\*.exe 签名。
 
 name: Build yt-cursor-skin Windows setup EXE
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-cursor-setup.yml'
   workflow_dispatch:
 
 permissions:
@@ -50,25 +63,96 @@ jobs:
 
           Get-ChildItem out -Filter *.exe | Select-Object Name, Length
 
+      - name: Sign EXEs (Authenticode SHA256)
+        shell: pwsh
+        env:
+          CODE_SIGN_PFX: ${{ secrets.CODE_SIGN_PFX }}
+          CODE_SIGN_PFX_PASSWORD: ${{ secrets.CODE_SIGN_PFX_PASSWORD }}
+        run: |
+          $signtool = @(
+            "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe",
+            "${env:ProgramFiles}\Windows Kits\10\bin\*\x64\signtool.exe"
+          ) | ForEach-Object { Get-ChildItem $_ -ErrorAction SilentlyContinue } |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "未找到 Windows SDK 的 signtool.exe" }
+          Write-Host "signtool: $signtool"
+
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          $hasRealCert = -not [string]::IsNullOrWhiteSpace($env:CODE_SIGN_PFX) -and
+                         -not [string]::IsNullOrWhiteSpace($env:CODE_SIGN_PFX_PASSWORD)
+
+          if ($hasRealCert) {
+            $mode = 'official-pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODE_SIGN_PFX.Trim()))
+            $pass = $env:CODE_SIGN_PFX_PASSWORD
+            Write-Host "签名模式：正式代码签名证书 (PFX)"
+          } else {
+            $mode = 'self-signed'
+            $pass = 'yt-cursor-skin-local-signing'
+            $cert = New-SelfSignedCertificate `
+              -Type CodeSigningCert `
+              -Subject 'CN=yt-cursor-skin Local Signing' `
+              -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 `
+              -CertValidBegin (Get-Date).AddDays(-1) `
+              -CertValidEnd (Get-Date).AddYears(3) `
+              -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3') `
+              -CertStoreLocation 'Cert:\CurrentUser\My'
+            $secure = ConvertTo-SecureString -String $pass -Force -AsPlainText
+            Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $secure | Out-Null
+            Export-Certificate -Cert $cert -FilePath 'out\CursorSetup-SelfSigned.cer' | Out-Null
+            $trust = @(
+              '# 在本机信任本套光标安装程序的自签名根证书（只需运行一次）'
+              '$cer = Join-Path $PSScriptRoot ''CursorSetup-SelfSigned.cer'''
+              'Import-Certificate -FilePath $cer -CertStoreLocation ''Cert:\CurrentUser\Root'''
+              'Write-Host ''已信任自签名根证书，双击 一键安装.exe 时发布者将显示为 yt-cursor-skin Local Signing。'''
+            )
+            $trust | Set-Content -Encoding UTF8 'out\信任根证书.ps1'
+            Write-Host "签名模式：自签名证书（仅本机/内部测试，附根证书与信任脚本）"
+          }
+
+          $exes = Get-ChildItem out -Filter *.exe
+          foreach ($exe in $exes) {
+            $signArgs = @('sign', '/f', $pfx, '/p', $pass, '/tr', 'http://timestamp.digicert.com',
+                          '/td', 'sha256', '/fd', 'sha256', $exe.FullName)
+            & $signtool @signArgs
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "带时间戳签名失败，重试不带时间戳：$($exe.Name)"
+              & $signtool sign /f $pfx /p $pass /fd sha256 $exe.FullName
+              if ($LASTEXITCODE -ne 0) { throw "签名失败：$($exe.Name)" }
+            }
+          }
+
+          $lines = @("sign_mode=$mode", "signed_at=$(Get-Date -Format o)")
+          foreach ($exe in $exes) {
+            $sig = Get-AuthenticodeSignature -FilePath $exe.FullName
+            if (-not $sig.SignerCertificate) { throw "未检测到签名：$($exe.Name)" }
+            if ($sig.Status -eq 'HashMismatch' -or $sig.Status -eq 'NotSigned') {
+              throw "签名校验失败：$($exe.Name) $($sig.Status)"
+            }
+            $lines += "$($exe.Name) | $($sig.Status) | $($sig.SignerCertificate.Subject) | $($sig.SignerCertificate.Thumbprint)"
+          }
+          $lines | Set-Content -Encoding UTF8 'out\sign-verify.txt'
+          Get-Content 'out\sign-verify.txt'
+
       - name: Upload EXE artifacts
         uses: actions/upload-artifact@v4
         with:
           name: yt-cursor-skin-exe
-          path: out/*.exe
+          path: out/*
           if-no-files-found: error
 
-      - name: Commit EXEs to exe-build branch
+      - name: Commit signed EXEs to exe-build branch
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $pub = Join-Path (Get-Location) "exe-publish"
           New-Item -ItemType Directory -Force -Path $pub | Out-Null
-          Copy-Item out\*.exe $pub\
+          Copy-Item out\* $pub\
           git -C $pub init
           git -C $pub config user.name "github-actions[bot]"
           git -C $pub config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C $pub add -A
-          git -C $pub commit -m "Build Windows setup EXEs"
+          git -C $pub commit -m "Build and sign Windows setup EXEs"
           git -C $pub branch -M exe-build
           git -C $pub push -f "https://x-access-token:$env:GITHUB_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" exe-build
