@@ -59,12 +59,16 @@ jobs:
 
       - name: Commit EXEs to exe-build branch
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B exe-build
-          New-Item -ItemType Directory -Force -Path exe | Out-Null
-          Copy-Item out\*.exe exe\
-          git add -f exe
-          git commit -m "Build Windows setup EXEs"
-          git push -f origin exe-build
+          $pub = Join-Path (Get-Location) "exe-publish"
+          New-Item -ItemType Directory -Force -Path $pub | Out-Null
+          Copy-Item out\*.exe $pub\
+          git -C $pub init
+          git -C $pub config user.name "github-actions[bot]"
+          git -C $pub config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C $pub add -A
+          git -C $pub commit -m "Build Windows setup EXEs"
+          git -C $pub branch -M exe-build
+          git -C $pub push -f "https://x-access-token:$env:GITHUB_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" exe-build
